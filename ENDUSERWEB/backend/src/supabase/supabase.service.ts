@@ -177,9 +177,9 @@ export class SupabaseService implements OnModuleInit {
   async getLatestApplication(userId: string) {
     const { data, error } = await this.client
       .from('volunteer_applications')
-      .select('*, volunteer_roles(*)')
+      .select('*')
       .eq('volunteer_auth_id', userId)
-      .order('created_at', { ascending: false })
+      .order('applied_at', { ascending: false })
       .limit(1)
       .single();
 
@@ -188,7 +188,154 @@ export class SupabaseService implements OnModuleInit {
       throw new Error(`Supabase Error: ${error.message}`);
     }
     
+    if (data && data.role_id) {
+       const { data: role } = await this.client.from('volunteer_roles').select('*').eq('id', data.role_id).single();
+       if (role) {
+         data.volunteer_roles = role;
+       }
+    }
+
     return data;
+  }
+
+  async getAllApplications(userId: string) {
+    // Fetch all volunteer applications
+    const { data: vApps, error: vError } = await this.client
+      .from('volunteer_applications')
+      .select('*')
+      .eq('volunteer_auth_id', userId)
+      .order('applied_at', { ascending: false });
+
+    if (vError && vError.code !== 'PGRST116') {
+      this.logger.error(`Error fetching volunteer applications for user ${userId}: ${vError.message}`);
+    }
+
+    // Fetch all donations
+    const { data: dApps, error: dError } = await this.client
+      .from('donations')
+      .select('*')
+      .eq('donor_auth_id', userId)
+      .order('donated_at', { ascending: false });
+
+    if (dError && dError.code !== 'PGRST116') {
+      this.logger.error(`Error fetching donations for user ${userId}: ${dError.message}`);
+    }
+
+    // Fetch all QR codes for this user
+    const { data: qrCodes, error: qrError } = await this.client
+      .from('qr_codes')
+      .select('*')
+      .or(`volunteer_auth_id.eq.${userId},donor_auth_id.eq.${userId}`);
+
+    if (qrError && qrError.code !== 'PGRST116') {
+      this.logger.error(`Error fetching QR codes for user ${userId}: ${qrError.message}`);
+    }
+
+    const applications = [];
+
+    // Process volunteer applications
+    if (vApps) {
+      let rolesMap = new Map();
+      const roleIds = [...new Set(vApps.map((a: any) => a.role_id).filter(Boolean))];
+      if (roleIds.length > 0) {
+        const { data: roles } = await this.client.from('volunteer_roles').select('*').in('id', roleIds);
+        if (roles) {
+          roles.forEach((r: any) => rolesMap.set(r.id, r));
+        }
+      }
+
+      for (const app of vApps) {
+        let qrUrl = null;
+        if (qrCodes) {
+          const qr = qrCodes.find((q: any) => q.application_id === app.id);
+          if (qr) qrUrl = qr.public_url;
+        }
+
+        let appType = "Volunteer Application";
+        const role = rolesMap.get(app.role_id);
+        if (role && role.title) {
+           appType = `Volunteer - ${role.title}`;
+        } else if (app.skills && app.skills.length > 0) {
+           appType = `Volunteer - ${app.skills[0]}`;
+        }
+
+        let normStatus = app.status ? app.status.toUpperCase() : 'PENDING';
+        if (normStatus === 'SUBMITTED') normStatus = 'PENDING';
+        if (normStatus === 'CONFIRMED') normStatus = 'APPROVED';
+
+        applications.push({
+          refId: app.id,
+          applicantId: app.volunteer_auth_id,
+          applicationType: appType,
+          submittedAt: app.applied_at || app.created_at || new Date().toISOString(),
+          status: normStatus,
+          rejectionReason: null,
+          updatedAt: app.applied_at || app.created_at || new Date().toISOString(),
+          qrToken: qrUrl,
+          raw: app
+        });
+      }
+    }
+
+    // Process donations - group by a simple time window or transaction_ref if exists
+    if (dApps && dApps.length > 0) {
+      const groupedDonations = new Map();
+
+      for (const d of dApps) {
+        // use transaction_ref if exists, otherwise fallback to date-hour to group close ones
+        let key = d.transaction_ref;
+        if (!key) {
+           const dDate = new Date(d.donated_at || d.created_at || new Date());
+           key = `DON-${dDate.toISOString().substring(0, 13)}`; // group by hour
+        }
+        
+        if (!groupedDonations.has(key)) {
+           groupedDonations.set(key, {
+              id: d.transaction_ref || d.id, // Group ID
+              items: [],
+              status: d.status,
+              donated_at: d.donated_at || d.created_at || new Date().toISOString(),
+              donor_auth_id: d.donor_auth_id,
+              donationIds: []
+           });
+        }
+        const group = groupedDonations.get(key);
+        group.items.push(`${d.quantity} ${d.unit} of ${d.item_name}`);
+        group.donationIds.push(d.id);
+        // Status resolution - if any pending, it's pending. if all approved, it's approved. For simplicity we just take the first one or we can prioritize
+        if (d.status === 'pending') group.status = 'pending';
+      }
+
+      for (const [key, group] of groupedDonations.entries()) {
+        let qrUrl = null;
+        if (qrCodes) {
+          // Find QR code that matches any of the donation IDs in this group
+          const qr = qrCodes.find((q: any) => group.donationIds.includes(q.donation_id) || q.donation_id === group.id);
+          if (qr) qrUrl = qr.public_url;
+        }
+
+        let normStatus = group.status ? group.status.toUpperCase() : 'PENDING';
+        if (normStatus === 'SUBMITTED') normStatus = 'PENDING';
+        if (normStatus === 'CONFIRMED') normStatus = 'APPROVED';
+
+        applications.push({
+          refId: group.id,
+          applicantId: group.donor_auth_id,
+          applicationType: `Donation - ${group.items.join(', ')}`,
+          submittedAt: group.donated_at,
+          status: normStatus,
+          rejectionReason: null,
+          updatedAt: group.donated_at,
+          qrToken: qrUrl,
+          raw: group
+        });
+      }
+    }
+
+    // Sort all applications by submittedAt desc
+    applications.sort((a, b) => new Date(b.submittedAt).getTime() - new Date(a.submittedAt).getTime());
+
+    return applications;
   }
 
   async getVolunteerCampaigns() {

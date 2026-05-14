@@ -14,13 +14,7 @@ type Application = {
 };
 type Tab = "ALL" | AppStatus;
 
-// ─── Mock data ────────────────────────────────────────────────────────────────
-const MOCK: Application[] = [
-  { refId: "APP-2026-00847", applicantId: "usr_1", applicantName: "Maria Santos", applicationType: "Event Pass — Pista ng Bayan 2026", submittedAt: "2026-04-24T08:00:00Z", status: "APPROVED", updatedAt: "2026-04-26T09:14:00Z", qrToken: "BAYANIHUB:APP-2026-00847:usr_1:1745654040" },
-  { refId: "APP-2026-00901", applicantId: "usr_1", applicantName: "Maria Santos", applicationType: "Volunteer Pass — Relief Ops Bulacan", submittedAt: "2026-04-28T10:30:00Z", status: "PENDING", updatedAt: "2026-04-29T08:00:00Z" },
-  { refId: "APP-2026-00762", applicantId: "usr_1", applicantName: "Maria Santos", applicationType: "Event Pass — Linggo ng Wika 2026", submittedAt: "2026-04-18T14:00:00Z", status: "REJECTED", rejectionReason: "Incomplete supporting documents submitted.", updatedAt: "2026-04-22T11:00:00Z" },
-];
-
+// Removed hardcoded mock data
 // ─── Icons ────────────────────────────────────────────────────────────────────
 const IconCopy = () => (<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><rect x="9" y="9" width="13" height="13" rx="2" /><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" /></svg>);
 const IconHelp = () => (<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="10" /><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3" /><line x1="12" y1="17" x2="12.01" y2="17" /></svg>);
@@ -47,34 +41,49 @@ export default function ApplicationsPage() {
   const [search, setSearch] = useState("");
   const [copied, setCopied] = useState<string | null>(null);
 
+  const [expanded, setExpanded] = useState<string | null>(null);
+  const [currentPage, setCurrentPage] = useState(1);
+  const [typeFilter, setTypeFilter] = useState("ALL");
+  const itemsPerPage = 5;
+
   const fetchApps = useCallback(async () => {
     setLoading(true);
     try {
       if (token) {
-        const res = await fetch("http://localhost:3001/api/v1/forms/my-application", { headers: { Authorization: `Bearer ${token}` } });
-        if (res.ok) { const d = await res.json(); if (d?.data) { setApps([d.data]); setLoading(false); return; } }
+        const res = await fetch("http://localhost:3001/api/v1/forms/my-applications", { headers: { Authorization: `Bearer ${token}` } });
+        if (res.ok) { const d = await res.json(); if (d?.data) { setApps(d.data); setLoading(false); return; } }
+      } else {
+        setApps([]);
       }
-      await new Promise(r => setTimeout(r, 500));
-      setApps(MOCK);
-    } catch { setApps(MOCK); }
+    } catch { setApps([]); }
     setLoading(false);
   }, [token]);
 
   useEffect(() => { fetchApps(); }, [fetchApps]);
 
+  useEffect(() => { setCurrentPage(1); }, [tab, search, typeFilter]);
+
   const handleRowClick = (app: Application) => {
-    if (app.status === "APPROVED") router.push("/approved");
-    else if (app.status === "PENDING") router.push("/pending");
-    else if (app.status === "REJECTED") router.push("/rejected");
+    router.push(`/applications/${app.refId}`);
   };
   const handleCopy = (refId: string, e: React.MouseEvent) => { e.stopPropagation(); navigator.clipboard.writeText(refId).catch(() => {}); setCopied(refId); setTimeout(() => setCopied(null), 1500); };
 
-  const counts = { ALL: apps.length, APPROVED: apps.filter(a => a.status === "APPROVED").length, PENDING: apps.filter(a => a.status === "PENDING").length, REJECTED: apps.filter(a => a.status === "REJECTED").length };
-  const visible = apps.filter(a => {
+  const filteredByType = apps.filter(a => {
+    if (typeFilter === "ALL") return true;
+    if (typeFilter === "VOLUNTEER") return a.applicationType.toLowerCase().includes("volunteer");
+    if (typeFilter === "DONATION") return a.applicationType.toLowerCase().includes("donation");
+    return true;
+  });
+
+  const counts = { ALL: filteredByType.length, APPROVED: filteredByType.filter(a => a.status === "APPROVED").length, PENDING: filteredByType.filter(a => a.status === "PENDING").length, REJECTED: filteredByType.filter(a => a.status === "REJECTED").length };
+  const visible = filteredByType.filter(a => {
     const matchTab = tab === "ALL" || a.status === tab;
     const q = search.toLowerCase();
     return matchTab && (!q || a.refId.toLowerCase().includes(q) || a.applicationType.toLowerCase().includes(q));
   });
+
+  const totalPages = Math.max(1, Math.ceil(visible.length / itemsPerPage));
+  const currentVisible = visible.slice((currentPage - 1) * itemsPerPage, currentPage * itemsPerPage);
 
   const userName = user?.profile?.first_name ? `${user.profile.first_name} ${user.profile.last_name}` : "Applicant";
 
@@ -115,8 +124,15 @@ export default function ApplicationsPage() {
         {/* Search + Tabs */}
         <div className={styles.filterCard}>
           <div className={styles.searchWrap}>
-            <span className={styles.searchIcon}><IconSearch /></span>
-            <input className={styles.searchInput} value={search} onChange={e => setSearch(e.target.value)} placeholder="Search by reference number or type…" />
+            <div className={styles.searchInputContainer}>
+              <span className={styles.searchIcon}><IconSearch /></span>
+              <input className={styles.searchInput} value={search} onChange={e => setSearch(e.target.value)} placeholder="Search by reference number or type…" />
+            </div>
+            <select className={styles.typeSelect} value={typeFilter} onChange={e => setTypeFilter(e.target.value)}>
+              <option value="ALL">All Types</option>
+              <option value="VOLUNTEER">Volunteer</option>
+              <option value="DONATION">Donation</option>
+            </select>
           </div>
           <div className={styles.tabs}>
             {(["ALL", "PENDING", "APPROVED", "REJECTED"] as Tab[]).map(t => (
@@ -143,31 +159,54 @@ export default function ApplicationsPage() {
                 </div>
               ))}
             </>
-          ) : visible.length === 0 ? (
+          ) : currentVisible.length === 0 ? (
             <div className={styles.emptyState}>
               <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="#d1d5db" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M9 11l3 3L22 4" /><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11" /></svg>
               <p className={styles.emptyTitle}>No applications found</p>
               <p className={styles.emptySub}>You have no submitted applications yet.</p>
               <a href="/volunteer" className={styles.applyBtn}>Apply Now</a>
             </div>
-          ) : visible.map((app) => (
+          ) : currentVisible.map((app) => (
             <div key={app.refId} className={styles.appRow} onClick={() => handleRowClick(app)}>
-              <span className={`${styles.statusDot} ${dotClass[app.status]}`} />
+              <span className={`${styles.statusDot} ${dotClass[app.status] || styles.dotPending}`} />
               <div className={styles.rowInfo}>
                 <p className={styles.rowTitle}>{app.applicationType}</p>
                 <div className={styles.rowMeta}>
-                  <span className={styles.rowRef}>{app.refId}</span>
+                  <span className={styles.rowRef}>{app.refId.substring(0, 18)}{app.refId.length > 18 ? '...' : ''}</span>
                   <button onClick={e => handleCopy(app.refId, e)} className={styles.copyBtn}>
                     {copied === app.refId ? <span className={styles.copiedText}>✓</span> : <IconCopy />}
                   </button>
                   <span className={styles.rowDate}>· {new Date(app.submittedAt).toLocaleDateString()}</span>
                 </div>
               </div>
-              <span className={`${styles.statusPill} ${pillClass[app.status]}`}>{app.status.charAt(0) + app.status.slice(1).toLowerCase()}</span>
+              <span className={`${styles.statusPill} ${pillClass[app.status] || styles.pillPending}`}>{app.status.charAt(0) + app.status.slice(1).toLowerCase()}</span>
               <span className={styles.chevron}><IconChevronRight /></span>
             </div>
           ))}
         </div>
+
+        {/* Pagination */}
+        {totalPages > 1 && (
+          <div className={styles.pagination}>
+            <button 
+              className={styles.pageBtn} 
+              disabled={currentPage === 1} 
+              onClick={() => setCurrentPage(p => Math.max(1, p - 1))}
+            >
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polyline points="15 18 9 12 15 6" /></svg>
+              Prev
+            </button>
+            <span className={styles.pageInfo}>Page {currentPage} of {totalPages}</span>
+            <button 
+              className={styles.pageBtn} 
+              disabled={currentPage === totalPages} 
+              onClick={() => setCurrentPage(p => Math.min(totalPages, p + 1))}
+            >
+              Next
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polyline points="9 18 15 12 9 6" /></svg>
+            </button>
+          </div>
+        )}
       </main>
 
 

@@ -68,4 +68,16 @@ export class FormsController {
       throw new HttpException(error.message, HttpStatus.INTERNAL_SERVER_ERROR);
     }
   }
+
+  @Get('my-applications')
+  @UseGuards(SupabaseAuthGuard)
+  async getMyApplications(@Req() req: Request) {
+    try {
+      const user = (req as any).user;
+      const result = await this.supabaseService.getAllApplications(user.id);
+      return { success: true, data: result };
+    } catch (error: any) {
+      throw new HttpException(error.message, HttpStatus.INTERNAL_SERVER_ERROR);
+    }
+  }
 }
